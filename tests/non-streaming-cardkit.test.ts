@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { buildNonStreamingCardKitCard } from '../src/card/builder';
 
 describe('buildNonStreamingCardKitCard', () => {
@@ -32,5 +32,46 @@ describe('buildNonStreamingCardKitCard', () => {
     const content = (card.body as { elements: Record<string, unknown>[] }).elements[0].content as string;
     // 超限表格被 ``` 包裹
     expect(content).toContain('```');
+  });
+});
+
+// mock cardkit 模块
+vi.mock('../src/card/cardkit', () => ({
+  createCardEntity: vi.fn(),
+  sendCardByCardId: vi.fn(),
+}));
+
+import { createCardEntity, sendCardByCardId } from '../src/card/cardkit';
+import { sendCardKitCardLark } from '../src/messaging/outbound/deliver';
+
+const baseParams = {
+  cfg: {} as never,
+  to: 'oc_test',
+  card: buildNonStreamingCardKitCard({ text: 'hi' }),
+  accountId: 'default',
+};
+
+describe('sendCardKitCardLark', () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  it('creates entity then sends card_id reference', async () => {
+    (createCardEntity as ReturnType<typeof vi.fn>).mockResolvedValue('card_id_xxx');
+    (sendCardByCardId as ReturnType<typeof vi.fn>).mockResolvedValue({ messageId: 'om_1', chatId: 'oc_test' });
+
+    const result = await sendCardKitCardLark(baseParams);
+    expect(createCardEntity).toHaveBeenCalledWith(expect.objectContaining({ card: baseParams.card }));
+    expect(sendCardByCardId).toHaveBeenCalledWith(expect.objectContaining({ cardId: 'card_id_xxx' }));
+    expect(result.messageId).toBe('om_1');
+  });
+
+  it('throws on createCardEntity failure (no internal fallback)', async () => {
+    (createCardEntity as ReturnType<typeof vi.fn>).mockRejectedValue(new Error('cardkit down'));
+    await expect(sendCardKitCardLark(baseParams)).rejects.toThrow('cardkit down');
+    expect(sendCardByCardId).not.toHaveBeenCalled();
+  });
+
+  it('throws when card_id is empty', async () => {
+    (createCardEntity as ReturnType<typeof vi.fn>).mockResolvedValue(null);
+    await expect(sendCardKitCardLark(baseParams)).rejects.toThrow('empty card_id');
   });
 });

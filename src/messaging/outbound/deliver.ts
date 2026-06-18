@@ -16,6 +16,7 @@ import { threadScopedKey } from '../../channel/chat-queue';
 import { normalizeFeishuTarget, resolveReceiveIdType } from '../../core/targets';
 import { parseFeishuCommentTarget } from '../../core/comment-target';
 import { optimizeMarkdownStyle } from '../../card/markdown-style';
+import { createCardEntity, sendCardByCardId } from '../../card/cardkit';
 import { formatLarkError } from '../../core/api-error';
 import { larkLogger } from '../../core/lark-logger';
 import { getSentinelStore } from '../inbound/sentinel-store';
@@ -387,6 +388,32 @@ export async function sendCardLark(params: SendCardLarkParams): Promise<FeishuSe
       { cause: err },
     );
   }
+}
+
+// ---------------------------------------------------------------------------
+// sendCardKitCardLark
+// ---------------------------------------------------------------------------
+
+/**
+ * Send a non-streaming CardKit card: create a card entity, then send a
+ * { type:"card", card_id } reference. Does NOT fall back — throws on any
+ * failure so the adapter layer can fall back to plain text with the
+ * original text it still holds.
+ */
+export async function sendCardKitCardLark(params: {
+  cfg: ClawdbotConfig;
+  to: string;
+  card: Record<string, unknown>;
+  replyToMessageId?: string;
+  replyInThread?: boolean;
+  accountId?: string;
+}): Promise<FeishuSendResult> {
+  const { cfg, to, card, replyToMessageId, replyInThread, accountId } = params;
+  log.info(`sendCardKitCardLark: target=${to}, streaming_mode=false`);
+
+  const cardId = await createCardEntity({ cfg, card, accountId });
+  if (!cardId) throw new Error('cardkit card.create returned empty card_id');
+  return await sendCardByCardId({ cfg, to, cardId, replyToMessageId, replyInThread, accountId });
 }
 
 // ---------------------------------------------------------------------------
