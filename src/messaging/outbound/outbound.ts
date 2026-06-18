@@ -13,13 +13,16 @@
 
 import type { ClawdbotConfig } from 'openclaw/plugin-sdk';
 import type { ChannelOutboundAdapter } from 'openclaw/plugin-sdk/channel-send-result';
+import { getLarkAccount } from '../../core/accounts';
+import { formatLarkError } from '../../core/api-error';
 import { LarkClient } from '../../core/lark-client';
 import { larkLogger } from '../../core/lark-logger';
 import { parseFeishuRouteTarget } from '../../core/targets';
 import { isCommentTarget } from '../../core/comment-target';
 import { isSyntheticTarget } from '../../core/synthetic-target';
+import { buildNonStreamingCardKitCard } from '../../card/builder';
 import type { FeishuSendResult } from '../types';
-import { sendCardLark, sendCommentReplyLark, sendMediaLark, sendTextLark } from './deliver';
+import { detectCardJson, sendCardKitCardLark, sendCardLark, sendCommentReplyLark, sendMediaLark, sendTextLark } from './deliver';
 import { ensureMention, normalizeOutboundMentions } from './outbound-mention';
 import { currentBotPeerContext } from './bot-peer-context';
 
@@ -212,6 +215,21 @@ export const feishuOutbound: ChannelOutboundAdapter = {
 
     const ctx = resolveFeishuSendContext({ cfg, to, accountId, replyToId, threadId });
     const finalText = applyOutboundMentions(text, ctx.to);
+
+    // Non-streaming CardKit transport: only for plain text (not detected
+    // card JSON) under cardTransport:"cardkit". Detected card JSON keeps
+    // its existing sendCardLark path inside sendTextLark.
+    const account = getLarkAccount(cfg, ctx.accountId);
+    if (account?.config?.cardTransport === 'cardkit' && !detectCardJson(finalText)) {
+      try {
+        const card = buildNonStreamingCardKitCard({ text: finalText });
+        const result = await sendCardKitCardLark({ ...ctx, to: ctx.to, card });
+        return { channel: 'feishu', ...result };
+      } catch (err) {
+        log.error(`cardkit non-streaming send failed, falling back to text: ${formatLarkError(err)}`);
+      }
+    }
+
     const result = await sendTextLark({ ...ctx, to: ctx.to, text: finalText });
     return { channel: 'feishu', ...result };
   },

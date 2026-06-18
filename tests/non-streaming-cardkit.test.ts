@@ -42,7 +42,7 @@ vi.mock('../src/card/cardkit', () => ({
 }));
 
 import { createCardEntity, sendCardByCardId } from '../src/card/cardkit';
-import { sendCardKitCardLark } from '../src/messaging/outbound/deliver';
+import { sendCardKitCardLark, sendTextLark } from '../src/messaging/outbound/deliver';
 
 const baseParams = {
   cfg: {} as never,
@@ -73,5 +73,125 @@ describe('sendCardKitCardLark', () => {
   it('throws when card_id is empty', async () => {
     (createCardEntity as ReturnType<typeof vi.fn>).mockResolvedValue(null);
     await expect(sendCardKitCardLark(baseParams)).rejects.toThrow('empty card_id');
+  });
+});
+
+const { messageCreateMock, messageReplyMock, logErrorMock } = vi.hoisted(() => ({
+  messageCreateMock: vi.fn().mockResolvedValue({ data: { message_id: 'om_post', chat_id: 'oc_t' } }),
+  messageReplyMock: vi.fn().mockResolvedValue({ data: { message_id: 'om_reply', chat_id: 'oc_t' } }),
+  logErrorMock: vi.fn(),
+}));
+
+vi.mock('../src/core/accounts', async () => {
+  const actual = await vi.importActual<typeof import('../src/core/accounts')>('../src/core/accounts');
+  return {
+    ...actual,
+    getLarkAccount: vi.fn(),
+  };
+});
+
+vi.mock('../src/core/lark-client', () => ({
+  LarkClient: {
+    fromCfg: () => ({
+      sdk: {
+        im: {
+          message: {
+            create: messageCreateMock,
+            reply: messageReplyMock,
+          },
+        },
+      },
+    }),
+    runtime: {
+      channel: {
+        text: {
+          chunkMarkdownText: (t: string) => [t],
+          convertMarkdownTables: (t: string) => t,
+          resolveMarkdownTableMode: () => 'none',
+        },
+      },
+    },
+  },
+}));
+
+vi.mock('../src/core/lark-logger', () => ({
+  larkLogger: () => ({ info: vi.fn(), warn: vi.fn(), error: logErrorMock, debug: vi.fn() }),
+}));
+
+import { feishuOutbound } from '../src/messaging/outbound/outbound';
+import { getLarkAccount } from '../src/core/accounts';
+
+const cfg = {} as never;
+
+function setCardTransport(mode: 'interactive' | 'cardkit' | undefined) {
+  (getLarkAccount as ReturnType<typeof vi.fn>).mockReturnValue({
+    config: mode ? { cardTransport: mode } : {},
+    configured: true,
+    accountId: 'default',
+  });
+}
+
+describe('feishuOutbound.sendText cardkit decision', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    messageCreateMock.mockResolvedValue({ data: { message_id: 'om_post', chat_id: 'oc_t' } });
+    messageReplyMock.mockResolvedValue({ data: { message_id: 'om_reply', chat_id: 'oc_t' } });
+  });
+
+  it('routes plain text to CardKit when cardTransport=cardkit', async () => {
+    setCardTransport('cardkit');
+    (createCardEntity as ReturnType<typeof vi.fn>).mockResolvedValue('cid');
+    (sendCardByCardId as ReturnType<typeof vi.fn>).mockResolvedValue({ messageId: 'om_k', chatId: 'oc_t' });
+
+    const res = await feishuOutbound.sendText!({ cfg, to: 'oc_t', text: 'hello', accountId: 'default' } as never);
+    expect(createCardEntity).toHaveBeenCalled();
+    expect(sendCardByCardId).toHaveBeenCalledWith(expect.objectContaining({ to: 'oc_t' }));
+    expect(res.messageId).toBe('om_k');
+  });
+
+  it('falls back to post text on CardKit failure', async () => {
+    setCardTransport('cardkit');
+    (createCardEntity as ReturnType<typeof vi.fn>).mockRejectedValue(new Error('boom'));
+    const res = await feishuOutbound.sendText!({ cfg, to: 'oc_t', text: 'hello', accountId: 'default' } as never);
+    expect(createCardEntity).toHaveBeenCalled();
+    expect(logErrorMock).toHaveBeenCalled();
+    expect(messageCreateMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          msg_type: 'post',
+          content: expect.stringContaining('hello'),
+        }),
+      }),
+    );
+    expect(res.messageId).toBe('om_post');
+  });
+
+  it('does NOT route detected card JSON to CardKit even under cardkit mode', async () => {
+    setCardTransport('cardkit');
+    const v1CardJson = JSON.stringify({ config: {}, header: { title: { tag: 'plain_text', content: 'X' } }, elements: [] });
+    await feishuOutbound.sendText!({ cfg, to: 'oc_t', text: v1CardJson, accountId: 'default' } as never);
+    expect(createCardEntity).not.toHaveBeenCalled();
+  });
+
+  it('keeps plain text post when cardTransport unset (default)', async () => {
+    setCardTransport(undefined);
+    await feishuOutbound.sendText!({ cfg, to: 'oc_t', text: 'hello', accountId: 'default' } as never);
+    expect(createCardEntity).not.toHaveBeenCalled();
+  });
+
+  it('keeps plain text post when cardTransport=interactive', async () => {
+    setCardTransport('interactive');
+    await feishuOutbound.sendText!({ cfg, to: 'oc_t', text: 'hello', accountId: 'default' } as never);
+    expect(createCardEntity).not.toHaveBeenCalled();
+  });
+});
+
+describe('cardkit influence boundary (internal entries unaffected)', () => {
+  it('sendTextLark direct call does NOT consult cardTransport', async () => {
+    setCardTransport('cardkit');
+    // sendTextLark 无 cardkit 决策,直接发 post/interactive;createCardEntity 不应被调
+    // (需 mock LarkClient 以避免真实 API 调用)
+    await expect(sendTextLark({ cfg, to: 'oc_t', text: 'hello' } as never)).resolves.toBeDefined();
+    expect(createCardEntity).not.toHaveBeenCalled();
   });
 });
