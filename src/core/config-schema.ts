@@ -204,6 +204,8 @@ export const FeishuAccountConfigSchema = z.object({
   // (per-group `replyInThread` overrides this).
   replyInThread: z.boolean().optional(),
   uat: UATConfigSchema,
+  // 非流式卡片传输方式:interactive=直发 interactive 卡片/post;cardkit=经 CardKit entity(streaming_mode:false)。
+  cardTransport: z.enum(['interactive', 'cardkit']).optional(),
 });
 
 // ---------------------------------------------------------------------------
