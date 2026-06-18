@@ -8,6 +8,7 @@
  * different agent response states (thinking, streaming, complete, confirm).
  */
 
+import { sanitizeTextForCard } from './card-error';
 import { optimizeMarkdownStyle } from './markdown-style';
 import type { FooterSessionMetrics } from './reply-dispatcher-types';
 import { EMPTY_TOOL_USE_PLACEHOLDER, type ToolUseDisplayStep } from './tool-use-display';
@@ -709,6 +710,47 @@ export function buildStreamingPreAnswerCard(params: {
       },
     },
     body: { elements },
+  };
+}
+
+/**
+ * Build a non-streaming CardKit 2.0 card for plain text delivered via the
+ * outbound adapter (e.g. cron). streaming_mode is false; the card is a
+ * one-shot render, not a streaming target.
+ *
+ * Text processing aligns with the streaming terminal path:
+ *  - sanitizeTextForCard downgrades tables beyond the card limit to code
+ *    blocks (avoids 230099/11310).
+ *  - optimizeMarkdownStyle(_, 2) applies CardKit v2 markdown conventions.
+ *
+ * No sentinel recording, no @Name post-style parsing — those belong to the
+ * post text path. Mention safety net is applied earlier at the adapter layer.
+ */
+export function buildNonStreamingCardKitCard(params: { text: string }): Record<string, unknown> {
+  const sanitized = sanitizeTextForCard(params.text);
+  const content = optimizeMarkdownStyle(sanitized, 2);
+
+  // Use the answer text as the feed preview summary, stripped of markdown.
+  const summaryText = params.text.replace(/[*_`#>[\]()~]/g, '').trim();
+  const summary = summaryText ? { content: summaryText.slice(0, 120) } : undefined;
+
+  return {
+    schema: '2.0',
+    config: {
+      streaming_mode: false,
+      locales: ['zh_cn', 'en_us'],
+      ...(summary ? { summary } : {}),
+    },
+    body: {
+      elements: [
+        {
+          tag: 'markdown',
+          content,
+          text_align: 'left',
+          text_size: 'normal_v2',
+        },
+      ],
+    },
   };
 }
 
