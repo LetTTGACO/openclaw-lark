@@ -183,7 +183,7 @@ async function sendImMessage(params: {
  * - **template**: `type` equals `"template"` with `data.template_id`
  * - **wrapped**: `msg_type` or `type` equals `"interactive"` with a nested `card` object
  */
-function detectCardJson(text: string): Record<string, unknown> | undefined {
+export function detectCardJson(text: string): Record<string, unknown> | undefined {
   const trimmed = text.trim();
   if (!trimmed.startsWith('{') || !trimmed.endsWith('}')) return undefined;
 
